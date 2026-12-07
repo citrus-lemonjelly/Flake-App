@@ -8,7 +8,7 @@ import { APP_VERSION } from '../changelog';
 import { ChangelogSheet } from './ChangelogSheet';
 import { SyncSheet } from './SyncSheet';
 
-/** The phone's profile button: who's signed in, sync, look, and the way into Settings. */
+/** The phone's profile button: who's signed in, sync, look, and the way into Debt payoff and Settings. */
 export function ProfileSheet() {
   const { household } = useData();
   const sync = useSyncStatus();
@@ -49,12 +49,26 @@ export function ProfileSheet() {
             className="rowbtn"
             onClick={() => {
               ui.close();
+              ui.go('debt');
+            }}
+          >
+            <Icon name="debts" size={18} />
+            <span className="grow">Debt payoff</span>
+            <span className="faint">Balances, plan, goals</span>
+            <Icon name="chevron" size={16} />
+          </button>
+        </li>
+        <li>
+          <button
+            className="rowbtn"
+            onClick={() => {
+              ui.close();
               ui.go('settings');
             }}
           >
             <Icon name="settings" size={18} />
             <span className="grow">Settings</span>
-            <span className="faint">Household, paychecks, bills, backups</span>
+            <span className="faint">Household, paychecks, payments, backups</span>
             <Icon name="chevron" size={16} />
           </button>
         </li>

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
-import { byId, debtMonthlyPayment, weeklyAmount, paychecksPerYear, expectedPay, hourlyTakeHome, live, paycheckRecord, splitEvenly, today } from '../engine';
+import { byId, weeklyAmount, expectedPay, hourlyTakeHome, live, paycheckRecord, today, weekday } from '../engine';
 import { entity } from '../model/factory';
-import type { AppData, Bill, Category, Cents, Debt, DebtKind, Fund, HourlyPay, IncomeSource, PaidOn, PaySchedule, SavePart } from '../model/types';
+import type { Bill, BillKind, Category, Cents, Debt, DebtKind, Fund, HourlyPay, IncomeSource, PaidOn, PaySchedule } from '../model/types';
 import { logDebtPayment, recordPaycheck, setDebtBalance, upsert } from '../store/actions';
 import { useData, useDerived, useUpdate } from '../state/store';
 import { useUI } from '../state/ui';
@@ -53,12 +53,12 @@ function useDraft<T>(initial: () => T): [T, (patch: Partial<T>) => void] {
   return [d, (patch) => setD((cur) => ({ ...cur, ...patch }))];
 }
 
-function useOwners() {
+export function useOwners() {
   const { household } = useData();
   return [...household.people, 'joint'].map((p) => ({ value: p, label: p === 'joint' ? 'Joint' : p }));
 }
 
-const dayOptions = Array.from({ length: 31 }, (_, i) => ({ value: String(i + 1), label: i === 30 ? '31st / last day' : ordinal(i + 1) }));
+export const dayOptions = Array.from({ length: 31 }, (_, i) => ({ value: String(i + 1), label: i === 30 ? '31st / last day' : ordinal(i + 1) }));
 
 // ---------------------------------------------------------------------------
 // Debts
@@ -88,7 +88,6 @@ export function DebtSheet({ id }: { id?: string }) {
   );
   const minKind: MinKind = d.minPayment?.type ?? 'unknown';
   const isMortgage = d.kind === 'mortgage';
-  const monthly = debtMonthlyPayment({ ...d, balance: d.balance === 0 ? null : d.balance });
 
   const save = () =>
     update((data) => {
@@ -97,12 +96,13 @@ export function DebtSheet({ id }: { id?: string }) {
         ...d,
         balanceAsOf: balanceChanged ? x.today : d.balanceAsOf,
         originalBalance: d.originalBalance ?? d.balance ?? undefined,
+        parts: undefined,
       };
       return upsert(data, 'debts', rec);
     });
 
   return (
-    <EditFrame title={existing ? `Edit ${existing.name}` : 'Add a debt'} canSave={d.name.trim() !== '' && partsOk(d.parts, monthly) && (!d.parts || d.dueDay !== null)} onSave={save} onDelete={existing ? () => removeWithUndo('debts', existing.id, existing.name) : undefined}>
+    <EditFrame title={existing ? `Edit ${existing.name}` : 'Add a debt'} canSave={d.name.trim() !== ''} onSave={save} onDelete={existing ? () => removeWithUndo('debts', existing.id, existing.name) : undefined}>
       <div className="form-grid">
         <div className="full">
           <TextField label="Name" value={d.name} onChange={(name) => set({ name })} placeholder="e.g. Chase Visa" />
@@ -176,10 +176,8 @@ export function DebtSheet({ id }: { id?: string }) {
           )}
         </>
       )}
-      <PartsField total={monthly} parts={d.parts} onChange={(parts) => set({ parts })} what={isMortgage ? 'the payment' : 'it'} />
-      {d.parts && d.dueDay === null && <p className="over" style={{ fontSize: 13, marginTop: -6 }}>Pick a due day so Flake knows which month each part saves for.</p>}
       <AutopayField on={!!d.autoTick} onChange={(on) => set({ autoTick: on, autoTickSince: on ? (d.autoTickSince ?? x.today) : d.autoTickSince })} />
-      {!d.parts && !d.autoTick && <TimingField value={d.paidOn} onChange={(paidOn) => set({ paidOn })} />}
+      {!d.autoTick && <TimingField value={d.paidOn} onChange={(paidOn) => set({ paidOn })} />}
       <Toggle label="Include in the payoff plan" hint={isMortgage ? 'Usually off: extra money goes to higher-rate debts first.' : 'Extra money from the pot can go here.'} checked={d.includeInPlan} onChange={(includeInPlan) => set({ includeInPlan })} />
     </EditFrame>
   );
@@ -227,13 +225,23 @@ export function PaymentSheet({ debtId, mode }: { debtId: string; mode: 'pay' | '
 // Bills, paychecks, budgets, funds
 // ---------------------------------------------------------------------------
 
-const REPEATS = [
-  { value: '1', label: 'Every month' },
-  { value: '3', label: 'Every 3 months' },
-  { value: '6', label: 'Every 6 months' },
-  { value: '12', label: 'Every year' },
+type Often = 'm1' | 'm3' | 'm6' | 'm12' | 'weekly' | 'biweekly' | 'semimonthly';
+const OFTEN: { value: Often; label: string }[] = [
+  { value: 'm1', label: 'Every month' },
+  { value: 'weekly', label: 'Every week' },
+  { value: 'biweekly', label: 'Every 2 weeks' },
+  { value: 'semimonthly', label: 'Twice a month' },
+  { value: 'm3', label: 'Every 3 months' },
+  { value: 'm6', label: 'Every 6 months' },
+  { value: 'm12', label: 'Every year' },
+];
+const BILL_KINDS: { value: BillKind; label: string }[] = [
+  { value: 'bill', label: 'Bill' },
+  { value: 'subscription', label: 'Subscription' },
+  { value: 'other', label: 'Other payment' },
 ];
 
+/** A regular payment: a bill, a subscription or anything else that repeats, on any schedule. */
 export function BillSheet({ id }: { id?: string }) {
   const data = useData();
   const x = useDerived();
@@ -241,52 +249,74 @@ export function BillSheet({ id }: { id?: string }) {
   const update = useUpdate();
   const owners = useOwners();
   const existing = id ? byId(data.bills, id) : undefined;
-  const [b, set] = useDraft<Bill>(() => existing ?? entity<Bill>({ name: '', amount: 0, dueDay: 1, funding: 'due-date', owner: 'joint', autopay: false }));
+  const [b, set] = useDraft<Bill>(() => existing ?? entity<Bill>({ name: '', kind: 'bill', amount: 0, dueDay: 1, funding: 'due-date', owner: 'joint', autopay: false, startsOn: x.today }));
   const every = b.every && b.every > 1 ? b.every : 1;
   const anchor = b.anchor ?? x.today;
-  // Roughly what one paycheck puts aside for a bill due every few months.
-  const payAnchor = live(data.incomes).find((s) => s.anchorsPayPeriod);
-  const perYear = payAnchor ? paychecksPerYear(payAnchor.schedule) : 12;
-  const perPaycheck = Math.round(b.amount / Math.max(1, Math.round((perYear * every) / 12)));
+  const often: Often = b.repeat ? b.repeat.kind : (`m${every}` as Often);
+  const setOften = (v: Often) => {
+    if (v === 'weekly') set({ repeat: { kind: 'weekly', weekday: b.repeat?.kind === 'weekly' ? b.repeat.weekday : weekday(x.today) }, every: undefined });
+    else if (v === 'biweekly') set({ repeat: { kind: 'biweekly', anchorDate: b.repeat?.kind === 'biweekly' ? b.repeat.anchorDate : x.today }, every: undefined });
+    else if (v === 'semimonthly') set({ repeat: { kind: 'semimonthly', days: b.repeat?.kind === 'semimonthly' ? b.repeat.days : [1, 15] }, every: undefined });
+    else set({ repeat: undefined, every: Number(v.slice(1)), anchor: Number(v.slice(1)) > 1 ? anchor : b.anchor });
+  };
+  const monthly = !b.repeat && every > 1;
   const save = () =>
     update((d) =>
       upsert(d, 'bills', {
         ...b,
-        every: every > 1 ? every : undefined,
-        anchor: every > 1 ? anchor : undefined,
-        dueDay: every > 1 ? Number(anchor.slice(8)) : b.dueDay,
-        parts: every > 1 ? undefined : b.parts,
-        savePerPaycheck: every > 1 ? b.savePerPaycheck : undefined,
+        kind: b.kind ?? 'bill',
+        every: monthly ? every : undefined,
+        anchor: monthly ? anchor : undefined,
+        dueDay: monthly ? Number(anchor.slice(8)) : b.dueDay,
+        parts: undefined,
+        savePerPaycheck: undefined,
         autopay: !!b.autoTick,
       }),
     );
+  const r = b.repeat;
   return (
-    <EditFrame title={existing ? `Edit ${existing.name}` : 'Add a bill'} canSave={b.name.trim() !== '' && (every > 1 || partsOk(b.parts, b.amount))} onSave={save} onDelete={existing ? () => removeWithUndo('bills', existing.id, existing.name) : undefined}>
+    <EditFrame title={existing ? `Edit ${existing.name}` : 'Add a regular payment'} canSave={b.name.trim() !== ''} onSave={save} onDelete={existing ? () => removeWithUndo('bills', existing.id, existing.name) : undefined}>
       <div className="form-grid">
         <div className="full">
-          <TextField label="Name" value={b.name} onChange={(name) => set({ name })} placeholder="e.g. Power" />
+          <TextField label="Name" value={b.name} onChange={(name) => set({ name })} placeholder="e.g. Power, Netflix, Daycare" />
         </div>
-        <MoneyField label={every > 1 ? 'Amount each time' : 'Amount per month'} value={b.amount} onChange={(amount) => set({ amount: amount ?? 0 })} />
-        <SelectField label="Repeats" value={String(every)} options={REPEATS} onChange={(v) => set({ every: Number(v), anchor: Number(v) > 1 ? anchor : b.anchor })} />
-        {every > 1 ? (
+        <SelectField label="What it is" value={b.kind ?? 'bill'} options={BILL_KINDS} onChange={(kind) => set({ kind })} />
+        <MoneyField label="Amount each time" value={b.amount} onChange={(amount) => set({ amount: amount ?? 0 })} />
+        <SelectField label="How often" value={often} options={OFTEN} onChange={setOften} />
+        {r?.kind === 'weekly' ? (
+          <SelectField label="Goes out on" value={String(r.weekday)} options={WEEKDAYS.map((w, i) => ({ value: String(i), label: w }))} onChange={(v) => set({ repeat: { kind: 'weekly', weekday: Number(v) } })} />
+        ) : r?.kind === 'biweekly' ? (
+          <DateField label="One of the dates" value={r.anchorDate} onChange={(anchorDate) => set({ repeat: { kind: 'biweekly', anchorDate } })} />
+        ) : r?.kind === 'semimonthly' ? (
+          <div className="form-grid full" style={{ gridColumn: '1 / -1' }}>
+            <SelectField label="First day" value={String(r.days[0])} options={dayOptions} onChange={(v) => set({ repeat: { kind: 'semimonthly', days: [Number(v), r.days[1]] } })} />
+            <SelectField label="Second day" value={String(r.days[1])} options={dayOptions} onChange={(v) => set({ repeat: { kind: 'semimonthly', days: [r.days[0], Number(v)] } })} />
+          </div>
+        ) : every > 1 ? (
           <DateField label="Next due" value={anchor} onChange={(d) => set({ anchor: d })} />
         ) : (
           <SelectField label="Due day" value={String(b.dueDay)} options={dayOptions} onChange={(v) => set({ dueDay: Number(v) })} />
         )}
-        <SelectField label="Whose" value={b.owner} options={owners} onChange={(owner) => set({ owner })} />
+        {owners.length > 2 && <SelectField label="Whose" value={b.owner} options={owners} onChange={(owner) => set({ owner })} />}
       </div>
       <AutopayField on={!!b.autoTick} onChange={(on) => set({ autoTick: on, autoTickSince: on ? (b.autoTickSince ?? x.today) : b.autoTickSince })} />
-      {every > 1 ? (
+      {!r && !b.autoTick && <TimingField value={b.paidOn} onChange={(paidOn) => set({ paidOn })} />}
+      {!r && every > 1 && (
         <Toggle
-          label="Save for it from each paycheck"
-          hint={b.amount ? `About ${money(perPaycheck)} set aside from each paycheck into its bucket, so it's all there when it's due.` : 'An even share set aside from each paycheck into its bucket.'}
-          checked={!!b.savePerPaycheck}
-          onChange={(savePerPaycheck) => set({ savePerPaycheck })}
+          label="Put a little aside each week"
+          hint={b.amount ? `About ${money(Math.round(b.amount / Math.max(1, Math.round((every * 52) / 12))))} a week, so the whole ${money(b.amount)} is there when it’s due.` : 'An even share each week, then it’s paid from what’s set aside.'}
+          checked={!!b.smooth}
+          onChange={(smooth) => set({ smooth, smoothSince: smooth ? (b.smoothSince ?? x.today) : b.smoothSince })}
         />
-      ) : (
-        <PartsField total={b.amount} parts={b.parts} onChange={(parts) => set({ parts })} what="it" />
       )}
-      {!b.parts && !b.savePerPaycheck && !b.autoTick && <TimingField value={b.paidOn} onChange={(paidOn) => set({ paidOn })} />}
+      {existing?.endsOn && (
+        <p className="faint" style={{ fontSize: 13 }}>
+          Stops after {weekdayDate(existing.endsOn)}.{' '}
+          <button className="link" onClick={() => set({ endsOn: undefined })}>
+            Keep it going
+          </button>
+        </p>
+      )}
     </EditFrame>
   );
 }
@@ -294,76 +324,6 @@ export function BillSheet({ id }: { id?: string }) {
 /** Autopay: the bill ticks itself off on its due date, and the app says so next time it opens. */
 function AutopayField({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
   return <Toggle label="Autopay" hint="Ticks itself off as paid on the due date. Flake shows you what it ticked off the next time you open the app." checked={on} onChange={onChange} />;
-}
-
-const partsOk = (parts: SavePart[] | undefined, total: Cents) => !parts || parts.reduce((s, p) => s + p.amount, 0) === total;
-
-/** Paydays on fixed days of the month (the 15th and the last day), to offer as part days. */
-function paydayDays(data: AppData): number[] {
-  const days = live(data.incomes).flatMap((s) => (s.schedule.kind === 'semimonthly' ? s.schedule.days : s.schedule.kind === 'monthly' ? [s.schedule.day] : []));
-  return [...new Set(days)].sort((a, b) => a - b);
-}
-
-/**
- * Save for a bill in parts: set aside from two (or more) paychecks into a bucket,
- * then pay it in one go on the due date. The parts must add up to the payment.
- */
-function PartsField({ total, parts, onChange, what }: { total: Cents; parts: SavePart[] | undefined; onChange: (p: SavePart[] | undefined) => void; what: string }) {
-  const data = useData();
-  const paydays = paydayDays(data);
-  const sum = (parts ?? []).reduce((s, p) => s + p.amount, 0);
-  const diff = total - sum;
-  const even = (n: number, days: number[]) => splitEvenly(total, n).map((amount, i) => ({ day: days[i] ?? 15, amount }));
-  const options = dayOptions.map((o) => (paydays.includes(Number(o.value)) ? { ...o, label: `${o.label} · payday` } : o));
-  const defaultDays = paydays.length >= 2 ? paydays.slice(0, 2) : [15, 31];
-  return (
-    <>
-      <Toggle
-        label="Save for it in parts"
-        hint={`Set money aside from paychecks into a bucket, then pay ${what} in one go on the due date.`}
-        checked={!!parts}
-        onChange={(on) => onChange(on ? even(2, defaultDays) : undefined)}
-      />
-      {parts && (
-        <div className="def-block">
-          {parts.map((p, i) => (
-            <div key={i} className="form-grid parts-row">
-              <SelectField
-                label={`Part ${i + 1} · set aside on the`}
-                value={String(p.day)}
-                options={options}
-                onChange={(v) => onChange(parts.map((x, k) => (k === i ? { ...x, day: Number(v) } : x)))}
-              />
-              <MoneyField label="Amount" value={p.amount} onChange={(amount) => onChange(parts.map((x, k) => (k === i ? { ...x, amount: amount ?? 0 } : x)))} />
-            </div>
-          ))}
-          <div className={`parts-check ${diff === 0 ? 'ok' : ''}`}>
-            <span>{diff === 0 ? `Parts add up to ${money(total)} ✓` : diff > 0 ? `${money(diff)} short of ${money(total)}` : `${money(-diff)} more than ${money(total)}`}</span>
-            <button className="link" onClick={() => onChange(even(parts.length, parts.map((p) => p.day)))}>
-              Split evenly
-            </button>
-          </div>
-          <div className="row" style={{ marginTop: 8 }}>
-            {parts.length < 4 ? (
-              <button className="link" onClick={() => onChange(even(parts.length + 1, [...parts.map((p) => p.day), 1]))}>
-                + Add a part
-              </button>
-            ) : (
-              <span />
-            )}
-            {parts.length > 1 && (
-              <button className="link" style={{ color: 'var(--ink2)' }} onClick={() => onChange(even(parts.length - 1, parts.map((p) => p.day)))}>
-                Remove the last part
-              </button>
-            )}
-          </div>
-          <p className="faint" style={{ fontSize: 12, margin: '10px 0 0' }}>
-            Each part comes out of the paycheck that lands on (or just before) that day, in the month before the payment is due.
-          </p>
-        </div>
-      )}
-    </>
-  );
 }
 
 type ScheduleKind = PaySchedule['kind'];

@@ -49,3 +49,8 @@ export const KIND_LABEL: Record<Debt['kind'], string> = {
   mortgage: 'Mortgage',
   other: 'Other',
 };
+
+/** "Dec 6 – 12", or "Dec 27 – Jan 2" across months. */
+export function rangeText(start: ISODate, end: ISODate): string {
+  return start.slice(0, 7) === end.slice(0, 7) ? `${shortDate(start)} – ${Number(end.slice(8))}` : `${shortDate(start)} – ${shortDate(end)}`;
+}

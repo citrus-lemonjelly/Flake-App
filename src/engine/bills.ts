@@ -1,4 +1,4 @@
-import type { AppData, Cents, ISODate, SetAside } from '../model/types';
+import type { AppData, BillPayment, Cents, ISODate, SetAside } from '../model/types';
 import { addDays, addMonths, clampedDay, makeDate, yearMonth } from './dates';
 import { live } from './live';
 import { sum } from './money';
@@ -18,17 +18,29 @@ export interface BillOccurrence {
   paid: boolean;
   /** Ticked off by autopay. */
   auto: boolean;
+  /** The amount is a guess from earlier ones (the payment's estimate isn't the usual amount). */
+  estimated?: boolean;
+  /** Weeks only: paid from weekly set-asides, so the payment itself takes nothing from that week. */
+  fromPot?: boolean;
+  /**
+   * Weeks only: due before the first week shown and still not paid, so it's
+   * counted in that week instead (payDate is moved there). Never set by billsDue.
+   */
+  carried?: boolean;
 }
 
 const key = (i: { itemKind: string; itemId: string }, dueDate: ISODate) => `${i.itemKind}:${i.itemId}:${dueDate}`;
 
 /** Every bill and debt payment due in [start, end], with whether it's been marked paid. */
 export function billsDue(data: AppData, start: ISODate, end: ISODate): BillOccurrence[] {
-  const records = new Map(live(data.billPayments).map((p) => [key(p, p.dueDate), p]));
+  const all = live(data.billPayments);
+  const records = new Map(all.map((p) => [key(p, p.dueDate), p]));
   const out: BillOccurrence[] = [];
-  for (const item of billItems(data))
+  for (const item of billItems(data)) {
+    const history = item.estimate && item.estimate !== 'usual' ? pastAmounts(all, item) : null;
     for (const dueDate of dueDatesIn(item, start, end)) {
       const rec = records.get(key(item, dueDate));
+      const guess = history && rec?.amount == null && !rec?.paid ? estimateFrom(history, item, dueDate) : null;
       // A bill saved for in parts is paid from its bucket on the due date; so is autopay.
       const planned = item.saves || item.timing === 'due-date' || item.autoTickSince ? dueDate : coveringPayday(data, dueDate);
       out.push({
@@ -36,13 +48,48 @@ export function billsDue(data: AppData, start: ISODate, end: ISODate): BillOccur
         dueDate,
         planned,
         payDate: rec?.paidOn ?? planned,
-        amount: rec?.amount ?? item.amount,
+        amount: rec?.amount ?? guess ?? item.amount,
         changed: rec?.amount != null && rec.amount !== item.amount,
         paid: rec?.paid === true,
         auto: rec?.auto === true,
+        ...(guess !== null && { estimated: true }),
       });
     }
+  }
   return out.sort((a, b) => a.payDate.localeCompare(b.payDate) || a.dueDate.localeCompare(b.dueDate) || a.item.name.localeCompare(b.item.name));
+}
+
+/** What a payment really came to each time it was paid (or had its amount set), oldest first. */
+export function pastAmounts(records: BillPayment[], item: BillItem): { dueDate: ISODate; amount: Cents }[] {
+  return records
+    .filter((p) => p.itemKind === item.itemKind && p.itemId === item.itemId && (p.paid || p.amount != null))
+    .map((p) => ({ dueDate: p.dueDate, amount: p.amount ?? item.amount }))
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+}
+
+/**
+ * The guess for a payment due on `dueDate` from the ones before it: the average
+ * of the last three, or the one in the same month a year earlier. Null when
+ * there's nothing to go on (the usual amount is used).
+ */
+export function estimateFrom(history: { dueDate: ISODate; amount: Cents }[], item: BillItem, dueDate: ISODate): Cents | null {
+  const before = history.filter((h) => h.dueDate < dueDate);
+  if (item.estimate === 'avg3') {
+    const last = before.slice(-3);
+    return last.length ? Math.round(last.reduce((s, h) => s + h.amount, 0) / last.length) : null;
+  }
+  if (item.estimate === 'lastYear') {
+    const month = `${Number(dueDate.slice(0, 4)) - 1}${dueDate.slice(4, 7)}`;
+    return before.find((h) => h.dueDate.slice(0, 7) === month)?.amount ?? null;
+  }
+  return null;
+}
+
+/** Low and high of the last six amounts, for the range shown and for planning tight weeks at the high end. */
+export function amountRange(data: AppData, item: BillItem): { low: Cents; high: Cents; recent: { dueDate: ISODate; amount: Cents }[] } {
+  const recent = pastAmounts(live(data.billPayments), item).slice(-6);
+  const xs = recent.map((r) => r.amount);
+  return { low: xs.length ? Math.min(...xs) : item.amount, high: xs.length ? Math.max(...xs) : item.amount, recent };
 }
 
 export interface PartStatus {

@@ -12,6 +12,37 @@ export interface Release {
 
 export const CHANGELOG: Release[] = [
   {
+    version: '0.26.0',
+    date: '2026-12-06',
+    title: 'Plan each paycheck, try changes first, and a look at the week and month',
+    items: [
+      'Home starts with This week and This month: what came in, what’s paid, what’s still to pay, what you’ve spent and what should be spare at the end.',
+      'Paycheck plan: each payday and everything it has to cover until the next one, with what’s left carried on. It warns when one payment takes a big share of a single paycheck.',
+      'What if…: try cancelling a subscription, skipping a payment this month, paying on the due date or spending less, and see the next eight weeks change before you make it real.',
+      'Payments that change (power, water) can be guessed from the last three or the same month last year, and tight-week warnings can plan for the high end. Tap a bill’s month to see its past amounts.',
+      'Yearly and every-few-months payments can be set aside a little each week, then paid from that pot when they’re due.',
+      'Tight-week warnings now notice when spending has been running over the plan lately, and when a week is short Flake suggests what to pay first.',
+      'The same purchase on a steady rhythm (lessons, a weekly delivery) is suggested as a regular payment.',
+      'Subscriptions shows what you’ve saved since cancelling.',
+      'Payments missed in earlier weeks now show in this week as overdue, instead of disappearing.',
+    ],
+  },
+  {
+    version: '0.25.0',
+    date: '2026-12-06',
+    title: 'A new Flake: week by week, no bank balance',
+    items: [
+      'Home is now Week by week: what’s spare after each of the next six weeks, from your pay, every payment going out and your spending. Tap a week to see everything in it.',
+      'No bank balance needed. Say roughly what’s left from your last paycheck once, then close each week: tick what went out and say what you spent. Anything not ticked moves to the next week.',
+      'Outgoing lists every bill, subscription, debt payment and other regular payment, with what they cost a month and how much of this month is paid.',
+      'Subscriptions gets its own page: the monthly and yearly cost, renewals coming up, price rises, and cancelling with or without one more charge.',
+      'Add is one place for spending (with the date and who), extra income, and payments that repeat weekly, every two weeks, twice a month, monthly or yearly.',
+      'Find payments in a bank statement: pick a CSV download and Flake lists the payments that repeat. The file stays on your device.',
+      'A tight or short week is flagged ahead of time, with payments that can wait until their due date. Swipe a payment to mark it paid, or move it to next week.',
+      'Debt payoff is still here, under Profile on the phone.',
+    ],
+  },
+  {
     version: '0.24.0',
     date: '2026-11-16',
     title: 'Tap the bank balance numbers to see why',

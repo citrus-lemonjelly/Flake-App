@@ -13,7 +13,26 @@ import { MilestoneSheet } from '../sheets/MilestoneSheet';
 import { PayoffSheet, STRATEGIES } from '../sheets/PayoffSheet';
 import { DebtTrackSheet, FundTrackSheet, debtOutlook } from '../sheets/TrackSheets';
 import { HelpTip } from '../ui/ScreenTip';
-import { debtSegments } from './Home';
+import type { Derived } from '../state/derive';
+import type { Segment } from '../ui/components';
+
+/** "Sam's Card" → "Sam's" keeps segment labels short. */
+const shortName = (n: string) => n.replace(/\s+(card|loan)$/i, '');
+
+function debtSegments(x: Derived): Segment[] {
+  return x.debtBlocks.map(({ debt, payoffDate, paid, next }) => {
+    const start = debt.originalBalance ?? debt.balance ?? 0;
+    return {
+      key: debt.id,
+      label: shortName(debt.name),
+      sub: paid >= 1 ? 'Paid ✓' : payoffDate ? `est. ${monthOnly(payoffDate)} ’${payoffDate.slice(2, 4)}` : '—',
+      value: start,
+      paid,
+      next,
+      title: `${debt.name}: ${money(debt.balance ?? 0)} left of ${money(start)}${paid >= 1 ? ', paid off' : payoffDate ? `, estimated paid off ${monthYear(payoffDate)}` : ''}${next ? ', up next' : ''}`,
+    };
+  });
+}
 
 type Show = 'all' | 'debts' | 'goals';
 

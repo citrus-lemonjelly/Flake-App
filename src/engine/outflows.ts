@@ -1,8 +1,8 @@
-import type { AppData, Cents, Debt, Id, ISODate, PaidOn, SavePart } from '../model/types';
-import { addMonths, clampedDay, daysBetween, makeDate, yearMonth } from './dates';
+import type { AppData, BillRepeat, Cents, Debt, Estimate, Id, ISODate, PaidOn, SavePart } from '../model/types';
+import { addDays, addMonths, clampedDay, daysBetween, makeDate, yearMonth } from './dates';
 import { live } from './live';
 import { splitEvenly } from './money';
-import { payPeriods, periodContaining } from './payCalendar';
+import { payPeriods, periodContaining, scheduledDates } from './payCalendar';
 
 /** The monthly amount a debt asks for: minimum (or fixed payment) plus escrow and extra principal. */
 export function debtMonthlyPayment(debt: Debt): Cents {
@@ -14,11 +14,21 @@ export function debtMonthlyPayment(debt: Debt): Cents {
   return min + (debt.escrow ?? 0) + (debt.extraPrincipal ?? 0);
 }
 
+/** What a regular payment is, for grouping: bills, subscriptions, debt payments and everything else. */
+export type OutKind = 'bill' | 'subscription' | 'debt' | 'other';
+
 /** A bill or a debt's monthly payment, in one shape. */
 export interface BillItem {
   itemKind: 'bill' | 'debt';
   itemId: Id;
+  /** Bill, subscription, debt payment or other payment. */
+  kind: OutKind;
   name: string;
+  /** Repeats weekly, every other week or twice a month (instead of on dueDay). */
+  repeat?: BillRepeat;
+  /** Nothing due before / after these dates. */
+  startsOn?: ISODate;
+  endsOn?: ISODate;
   amount: Cents;
   dueDay: number;
   timing: PaidOn;
@@ -34,6 +44,12 @@ export interface BillItem {
   anchor?: ISODate;
   /** Ticks itself off as paid on its date, from this day on. */
   autoTickSince?: ISODate;
+  /** How amounts not set yet are guessed (bills only; usual when unset). */
+  estimate?: Estimate;
+  planHigh?: boolean;
+  /** Paid from weekly set-asides (bills every few months or yearly), counting from smoothSince. */
+  smooth?: boolean;
+  smoothSince?: ISODate;
 }
 
 /** Every bill and every open debt with a due day and a payment. */
@@ -41,22 +57,32 @@ export function billItems(data: AppData): BillItem[] {
   const parts = (p: SavePart[] | undefined) => (p && p.length ? p : undefined);
   return [
     ...live(data.bills).map((b): BillItem => {
-      const every = b.every && b.every > 1 && b.anchor ? b.every : 1;
+      const repeat = b.repeat;
+      const every = !repeat && b.every && b.every > 1 && b.anchor ? b.every : 1;
       const perPaycheck = every > 1 && !!b.savePerPaycheck;
-      const p = perPaycheck ? undefined : parts(b.parts);
+      const p = perPaycheck || repeat ? undefined : parts(b.parts);
       return {
         itemKind: 'bill',
         itemId: b.id,
+        kind: b.kind ?? 'bill',
         name: b.name,
+        repeat,
+        startsOn: b.startsOn,
+        endsOn: b.endsOn,
         amount: b.amount,
         dueDay: every > 1 ? Number(b.anchor!.slice(8)) : b.dueDay,
-        timing: b.paidOn ?? data.settings.billTiming,
+        // Weekly and twice-a-month payments leave on their own dates; set-aside ones are paid from the pot on the due date.
+        timing: repeat || (every > 1 && b.smooth) ? 'due-date' : (b.paidOn ?? data.settings.billTiming),
         parts: p,
         perPaycheck,
         saves: perPaycheck || !!p,
         every,
         anchor: every > 1 ? b.anchor : undefined,
         autoTickSince: b.autoTick ? (b.autoTickSince ?? '0000-01-01') : undefined,
+        estimate: b.estimate,
+        planHigh: b.planHigh,
+        smooth: every > 1 && !!b.smooth,
+        smoothSince: every > 1 && b.smooth ? (b.smoothSince ?? b.startsOn ?? '0000-01-01') : undefined,
       };
     }),
     ...live(data.debts)
@@ -66,6 +92,7 @@ export function billItems(data: AppData): BillItem[] {
         return {
           itemKind: 'debt',
           itemId: d.id,
+          kind: 'debt',
           name: d.name,
           amount: debtMonthlyPayment(d),
           dueDay: d.dueDay!,
@@ -87,15 +114,21 @@ export function dueInMonth(item: BillItem, month: ISODate): boolean {
   return (((monthIndex(month) - monthIndex(item.anchor)) % item.every) + item.every) % item.every === 0;
 }
 
+/** Whether the item is running on `date` (added by then and not cancelled before it). */
+export function inLife(item: BillItem, date: ISODate): boolean {
+  return (!item.startsOn || date >= item.startsOn) && (!item.endsOn || date <= item.endsOn);
+}
+
 /** The item's due dates in [start, end]. */
 export function dueDatesIn(item: BillItem, start: ISODate, end: ISODate): ISODate[] {
+  if (item.repeat) return scheduledDates(item.repeat, start, end).filter((d) => inLife(item, d));
   const out: ISODate[] = [];
   const { year, month1 } = yearMonth(start);
   for (let m = makeDate(year, month1, 1); m <= end; m = addMonths(m, 1)) {
     if (!dueInMonth(item, m)) continue;
     const ym = yearMonth(m);
     const d = clampedDay(ym.year, ym.month1, item.dueDay);
-    if (d >= start && d <= end) out.push(d);
+    if (d >= start && d <= end && inLife(item, d)) out.push(d);
   }
   return out;
 }
@@ -189,8 +222,9 @@ export function outflowsBetween(data: AppData, from: ISODate, to: ISODate): Sche
   for (let m = makeDate(year, month1, 1); m <= last; m = addMonths(m, 1)) {
     const ym = yearMonth(m);
     for (const i of items) {
-      if (!dueInMonth(i, m)) continue;
+      if (i.repeat || !dueInMonth(i, m)) continue;
       const dueDate = clampedDay(ym.year, ym.month1, i.dueDay);
+      if (!inLife(i, dueDate)) continue;
       const base = { dueDate, itemKind: i.itemKind, itemId: i.itemId, timing: i.timing };
       if (i.saves) {
         occurrenceParts(data, i, dueDate).forEach((p, n) => {
@@ -208,5 +242,13 @@ export function outflowsBetween(data: AppData, from: ISODate, to: ISODate): Sche
       out.push({ ...base, date, name: i.name, amount: rec?.amount ?? i.amount, recorded: !!rec });
     }
   }
+  // Weekly, every-other-week and twice-a-month payments leave on their due dates (or a recorded date).
+  for (const i of items.filter((x) => x.repeat))
+    for (const dueDate of dueDatesIn(i, addDays(from, -45), addDays(to, 45))) {
+      const rec = records.get(`${i.itemKind}:${i.itemId}:${dueDate}`);
+      const date = rec?.paidOn ?? dueDate;
+      if (date < from || date > to) continue;
+      out.push({ date, dueDate, itemKind: i.itemKind, itemId: i.itemId, timing: i.timing, name: i.name, amount: rec?.amount ?? i.amount, recorded: !!rec });
+    }
   return out.sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name));
 }

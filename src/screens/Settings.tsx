@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { live, paychecksPerYear } from '../engine';
+import { billItems, live, paychecksPerYear, today as todayISO, weekCloses } from '../engine';
 import type { Settings as SettingsT } from '../model/types';
 import { sampleData } from '../data/sample';
 import { exportJson, importJson } from '../store/storage';
@@ -7,14 +7,15 @@ import { replaceEverything, updateHousehold, updateSettings } from '../store/act
 import { ResetSheet } from '../sheets/ResetSheet';
 import { useData, useStore, useUpdate } from '../state/store';
 import { useUI } from '../state/ui';
-import { MoneyField, NumberField, SelectField, Segmented, TextField } from '../ui/components';
-import { checkingFloor } from '../engine';
+import { NumberField, SelectField, Segmented, TextField } from '../ui/components';
 import { WEEKDAYS, money, ordinal } from '../ui/format';
 import { PALETTES } from '../theme/palettes';
 import { BillSheet, CategorySheet, IncomeSheet } from '../sheets/EditSheets';
 import { SyncSheet } from '../sheets/SyncSheet';
 import { ConfirmSheet } from '../sheets/ConfirmSheet';
-import { setGuide } from '../guide';
+import { StartSheet } from '../sheets/StartSheet';
+import { ImportStatementSheet } from '../sheets/ImportStatementSheet';
+import { KIND_ONE, scheduleText as payText } from '../ui/kinds';
 import { ChangelogSheet } from '../sheets/ChangelogSheet';
 import { APP_VERSION, CHANGELOG } from '../changelog';
 import { syncLabel, useSyncStatus } from '../state/sync';
@@ -28,6 +29,9 @@ export function Settings() {
   const ui = useUI();
   const sync = useSyncStatus();
   const file = useRef<HTMLInputElement>(null);
+  const closes = weekCloses(data).filter((c) => !c.start);
+  const start = weekCloses(data).find((c) => c.start);
+  const items = new Map(billItems(data).filter((i) => i.itemKind === 'bill').map((i) => [i.itemId, i]));
   const set = (fields: Partial<SettingsT>) => update((d) => updateSettings(d, fields));
   const setHousehold = (fields: Partial<typeof data.household>) => update((d) => updateHousehold(d, fields));
 
@@ -48,7 +52,7 @@ export function Settings() {
       <header className="page-head">
         <div>
           <h1>Settings</h1>
-          <div className="sub">Look, household, paychecks, bills and backups</div>
+          <div className="sub">Look, household, paychecks, payments and backups</div>
         </div>
       </header>
 
@@ -93,6 +97,29 @@ export function Settings() {
           </div>
 
           <div className="card">
+            <h3>Weeks</h3>
+            <div className="row">
+              <span className="muted" style={{ fontSize: 14 }}>
+                {start ? `Started from ${money(start.spare)} spare` : 'No starting amount yet'}
+                <span className="faint" style={{ display: 'block', fontSize: 12 }}>
+                  {closes.length ? `${closes.length} week${closes.length === 1 ? '' : 's'} closed` : 'Close each week to keep the numbers right'}
+                </span>
+              </span>
+              <button className="btn small ghost" onClick={() => ui.open(<StartSheet />)}>
+                {start ? 'Change' : 'Set it'}
+              </button>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+              <button className="btn small ghost" onClick={() => ui.open(<ImportStatementSheet />)}>
+                Find payments in a statement
+              </button>
+              <button className="btn small ghost" onClick={() => ui.go('debt')}>
+                Debt payoff
+              </button>
+            </div>
+          </div>
+
+          <div className="card">
             <h3>Household</h3>
             <TextField label="People" hint="Comma-separated. The first name is used in greetings." value={data.household.people.join(', ')} onChange={(v) => setHousehold({ people: v.split(',').map((s) => s.trim()).filter(Boolean) })} />
             <div className="field">
@@ -106,35 +133,15 @@ export function Settings() {
                   { value: 'due-date', label: 'On the due date' },
                 ]}
               />
-              <div className="hint">Bills on autopay can be set to their due date one by one (Bills → tap a bill). Bills on the Bills page are grouped by this.</div>
+              <div className="hint">Decides which week a payment lands in. Payments on autopay can be set to their due date one by one (tap a payment to edit it).</div>
             </div>
             <div className="form-grid">
               <SelectField label="Weeks start on" value={String(data.household.weekStartsOn)} options={WEEKDAYS.map((w, i) => ({ value: String(i), label: w }))} onChange={(v) => setHousehold({ weekStartsOn: Number(v) })} />
-              <MoneyField
-                label="Keep in checking"
-                hint="Your floor. Flake warns when checking is headed under it, and Send to a debt stays above it. Leave empty for no floor."
-                value={checkingFloor(data.settings).amount || null}
-                allowEmpty
-                placeholder="No floor"
-                onChange={(c) => set({ cashBuffer: c ?? 0, floorSet: true })}
-              />
               <NumberField label="Assumed card rate" hint="Used until a card's real rate is entered." value={data.settings.assumedApr['credit-card'] ?? 24} suffix="%" min={0} max={100} onChange={(v) => set({ assumedApr: { ...data.settings.assumedApr, 'credit-card': v ?? 24 } })} />
             </div>
           </div>
 
           <div className="card">
-            <h3>Help</h3>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 18 }}>
-              <button
-                className="btn small ghost"
-                onClick={() => {
-                  update((d) => setGuide(d, { dismissed: false }));
-                  ui.go('home');
-                }}
-              >
-                Show setup guide
-              </button>
-            </div>
             <h3>Backup & data</h3>
             <p className="muted" style={{ marginTop: 0, fontSize: 13 }}>
               Everything is saved on this device (and in your account when sync is on). A downloaded backup is still a good safety net.
@@ -150,7 +157,7 @@ export function Settings() {
                 className="btn small ghost"
                 onClick={() =>
                   ui.open(
-                    <ConfirmSheet title="Load the demo household?" confirmLabel="Replace with demo" onConfirm={() => store.update((d) => replaceEverything(d, sampleData()))}>
+                    <ConfirmSheet title="Load the demo household?" confirmLabel="Replace with demo" onConfirm={() => store.update((d) => replaceEverything(d, sampleData(todayISO())))}>
                       Everything you've entered is replaced by made-up demo data, on this device and every synced one. Download a backup first if you want to keep yours.
                     </ConfirmSheet>,
                   )
@@ -207,12 +214,21 @@ export function Settings() {
             empty="Add each paycheck that comes into the household."
           />
           <ListCard
-            title="Bills"
+            title="Regular payments"
             onAdd={() => ui.open(<BillSheet />)}
             rows={live(data.bills)
-              .sort((a, b) => a.dueDay - b.dueDay)
-              .map((b) => ({ id: b.id, name: b.name, sub: `Due the ${ordinal(b.dueDay)}${b.funding === 'split' ? ' · split' : ''}${b.paidOn === 'due-date' && data.settings.billTiming === 'payday' ? ' · autopay' : b.paidOn === 'payday' && data.settings.billTiming === 'due-date' ? ' · paid on payday' : ''}`, amount: money(b.amount), open: () => ui.open(<BillSheet id={b.id} />) }))}
-            empty="Utilities, phone, insurance… Card and loan payments live under Debt & goals."
+              .sort((a, b) => (a.kind ?? 'bill').localeCompare(b.kind ?? 'bill') || a.name.localeCompare(b.name))
+              .map((b) => {
+                const item = items.get(b.id);
+                return {
+                  id: b.id,
+                  name: b.name,
+                  sub: `${KIND_ONE[b.kind ?? 'bill']} · ${item ? payText(item) : `Due the ${ordinal(b.dueDay)}`}${b.endsOn ? ' · stopped' : ''}`,
+                  amount: money(b.amount),
+                  open: () => ui.open(<BillSheet id={b.id} />),
+                };
+              })}
+            empty="Bills, subscriptions and anything else that repeats. Card and loan payments live under Debt payoff."
           />
           <ListCard
             title="Spending budgets"

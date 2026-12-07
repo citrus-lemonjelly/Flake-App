@@ -2,7 +2,9 @@ import { emptyData, entity, nowStamp } from '../model/factory';
 import type {
   AppData,
   BalanceCheckIn,
+  Bill,
   BillPayment,
+  Debt,
   Cents,
   CollectionKey,
   Entity,
@@ -12,11 +14,16 @@ import type {
   Id,
   ISODate,
   Settings,
+  WeekClose,
 } from '../model/types';
 import { byId, live } from '../engine/live';
 import { weeklyAmount } from '../engine/flow';
 import { addDays, addMonths } from '../engine/dates';
 import { billsDue } from '../engine/bills';
+import { weekday } from '../engine/dates';
+import { weeklyBudget } from '../engine/flow';
+import type { Change } from '../engine/plans';
+import type { FoundPayment } from '../engine/statement';
 
 /**
  * Pure state transitions. Each returns a new AppData and stamps updatedAt on
@@ -57,7 +64,7 @@ export function updateHousehold(data: AppData, fields: Partial<Household>): AppD
   return { ...data, household: { ...data.household, ...fields, updatedAt: nowStamp() } };
 }
 
-export const ENTITY_KEYS: CollectionKey[] = ['incomes', 'paychecks', 'billPayments', 'setAsides', 'incomeReceived', 'bills', 'categories', 'spending', 'debts', 'debtPayments', 'funds', 'allocations', 'checkIns', 'milestones'];
+export const ENTITY_KEYS: CollectionKey[] = ['incomes', 'paychecks', 'billPayments', 'setAsides', 'incomeReceived', 'bills', 'categories', 'spending', 'debts', 'debtPayments', 'funds', 'allocations', 'checkIns', 'milestones', 'weekCloses'];
 
 /** Stamp every record as just edited, e.g. after importing a backup, so sync uploads all of it. */
 export function touchAll(data: AppData): AppData {
@@ -117,7 +124,7 @@ export function resetData(data: AppData, groups: ResetGroup[]): AppData {
   if (g.has('debts')) out = { ...out, debts: gone(out.debts), debtPayments: gone(out.debtPayments), milestones: gone(out.milestones) };
   out = { ...out, billPayments: gone(out.billPayments, about(items)), setAsides: g.has('holding') ? gone(out.setAsides) : gone(out.setAsides, about(items)) };
   if (g.has('spending')) out = { ...out, spending: gone(out.spending), categories: gone(out.categories) };
-  if (g.has('checkins')) out = { ...out, checkIns: gone(out.checkIns) };
+  if (g.has('checkins')) out = { ...out, checkIns: gone(out.checkIns), weekCloses: gone(out.weekCloses) };
   if (g.has('savings')) out = { ...out, funds: gone(out.funds), allocations: gone(out.allocations) };
   if (g.has('settings')) out = { ...out, settings: { ...blank.settings, updatedAt: stamp }, household: { ...blank.household, updatedAt: stamp } };
   return out;
@@ -323,4 +330,157 @@ export function planAllocation(
   a: { periodStart: ISODate; target: Item<'allocations'>['target']; amount: Cents; note?: string },
 ): AppData {
   return upsert(data, 'allocations', entity({ ...a, status: 'planned', note: a.note ?? '' }));
+}
+
+// ---------------------------------------------------------------------------
+// Weeks: starting point, closing a week, moving a payment
+// ---------------------------------------------------------------------------
+
+/**
+ * Where the numbers start: what was left from the last paycheck when the
+ * household started, recorded against the week before `weekStart`.
+ */
+export function setStartingSpare(data: AppData, weekStart: ISODate, spare: Cents): AppData {
+  const before = addDays(weekStart, -7);
+  const existing = data.weekCloses.find((c) => !c.deletedAt && c.weekStart === before);
+  if (existing) return patch(data, 'weekCloses', existing.id, { spare, start: true });
+  return upsert(data, 'weekCloses', entity<WeekClose>({ weekStart: before, spare, spending: null, start: true, note: '' }));
+}
+
+/**
+ * Close a week: record what was spent and what's spare after it, and move
+ * payments that didn't go out on to `moveTo` (the next week's first day), so
+ * the next week still expects them.
+ */
+export function closeWeek(
+  data: AppData,
+  c: { weekStart: ISODate; spare: Cents; spending: Cents; unpaid: Occurrence[]; moveTo: ISODate; note?: string },
+): AppData {
+  let next = data;
+  for (const o of c.unpaid) next = recordBillPayment(next, { itemKind: o.itemKind, itemId: o.itemId, dueDate: o.dueDate, paidOn: c.moveTo });
+  const existing = next.weekCloses.find((r) => !r.deletedAt && r.weekStart === c.weekStart);
+  const fields = { spare: c.spare, spending: c.spending, note: c.note ?? '', start: false };
+  if (existing) return patch(next, 'weekCloses', existing.id, fields);
+  return upsert(next, 'weekCloses', entity<WeekClose>({ weekStart: c.weekStart, ...fields }));
+}
+
+/** Mark a payment paid on a given day: "paid already", for one that went out before Flake's weeks start. */
+export function markPaidOn(data: AppData, o: Occurrence, paidOn: ISODate): AppData {
+  const next = recordBillPayment(data, { ...o, paidOn });
+  return patch(next, 'billPayments', findPayment(next, o)!.id, { paid: true, autoSkip: false });
+}
+
+/** Move one payment to another day (pay it on its due date instead of payday, or next week). */
+export function movePayment(data: AppData, o: Occurrence, to: ISODate): AppData {
+  return recordBillPayment(data, { ...o, paidOn: to });
+}
+
+/** Stop a regular payment: nothing is due after `lastDue` (the day before the next charge to skip it). */
+export function endBill(data: AppData, billId: Id, lastDue: ISODate | undefined): AppData {
+  return patch(data, 'bills', billId, { endsOn: lastDue });
+}
+
+/** A new regular payment, from the Add page or a statement. */
+export interface NewRegular {
+  name: string;
+  kind: 'bill' | 'subscription' | 'other';
+  amount: Cents;
+  /** monthly: dueDay. weekly/biweekly/semimonthly: repeat. every N months: anchor (next due) and every. */
+  dueDay?: number;
+  repeat?: Bill['repeat'];
+  every?: number;
+  anchor?: ISODate;
+  owner?: string;
+  startsOn: ISODate;
+}
+
+export function addRegular(data: AppData, r: NewRegular): AppData {
+  const every = r.every && r.every > 1 ? r.every : undefined;
+  return upsert(
+    data,
+    'bills',
+    entity<Bill>({
+      name: r.name,
+      kind: r.kind,
+      amount: r.amount,
+      dueDay: every && r.anchor ? Number(r.anchor.slice(8)) : (r.dueDay ?? 1),
+      funding: 'due-date',
+      owner: r.owner ?? 'joint',
+      autopay: false,
+      startsOn: r.startsOn,
+      ...(r.repeat && { repeat: r.repeat }),
+      ...(every && { every, anchor: r.anchor }),
+    }),
+  );
+}
+
+/** A new debt payment: a debt with only its monthly payment and due day known. */
+export function addDebtPayment(data: AppData, d: { name: string; amount: Cents; dueDay: number; owner?: string; today: ISODate }): AppData {
+  return upsert(
+    data,
+    'debts',
+    entity<Debt>({
+      name: d.name,
+      kind: 'other',
+      owner: d.owner ?? 'joint',
+      balance: null,
+      balanceAsOf: d.today,
+      apr: null,
+      minPayment: { type: 'fixed', amount: d.amount },
+      dueDay: d.dueDay,
+      funding: 'due-date',
+      includeInPlan: true,
+    }),
+  );
+}
+
+/**
+ * Make what-if changes real, as the same edits made by hand: cancel before the
+ * next charge, set this month's remaining payments to $0, pay on the due date,
+ * or lower every spending budget by the same share.
+ */
+export function applyChanges(data: AppData, changes: Change[], today: ISODate): AppData {
+  let next = data;
+  for (const c of changes) {
+    if (c.kind === 'cancel') next = endBill(next, c.billId, addDays(c.from, -1));
+    else if (c.kind === 'onDueDate') next = patch(next, c.itemKind === 'bill' ? 'bills' : 'debts', c.itemId, { paidOn: 'due-date' });
+    else if (c.kind === 'skipMonth') {
+      const end = addDays(addMonths(`${c.month}-01`, 1), -1);
+      for (const o of billsDue(next, today, end).filter((o) => o.item.itemKind === c.itemKind && o.item.itemId === c.itemId && !o.paid))
+        next = setBillAmount(next, { itemKind: c.itemKind, itemId: c.itemId, dueDate: o.dueDate, planned: o.planned }, 0);
+    } else if (c.kind === 'spendLess' && c.perWeek > 0) {
+      const total = weeklyBudget(next);
+      if (!total) continue;
+      const f = Math.max(0, total - c.perWeek) / total;
+      for (const cat of live(next.categories)) next = patch(next, 'categories', cat.id, { amount: Math.round(cat.amount * f) });
+    }
+  }
+  return next;
+}
+
+/** A payment found in a statement (or in logged spending) as a regular payment, on the same rhythm. */
+export function toRegular(f: FoundPayment, kind: NewRegular['kind'], today: ISODate): NewRegular {
+  const base = { name: f.name, kind, amount: f.amount, startsOn: today };
+  switch (f.cadence) {
+    case 'weekly':
+      return { ...base, repeat: { kind: 'weekly', weekday: weekday(f.next) } };
+    case 'biweekly':
+      return { ...base, repeat: { kind: 'biweekly', anchorDate: f.next } };
+    case 'quarterly':
+      return { ...base, every: 3, anchor: f.next };
+    case 'yearly':
+      return { ...base, every: 12, anchor: f.next };
+    default:
+      return { ...base, dueDay: Number(f.last.slice(8)) };
+  }
+}
+
+/** A repeat purchase the household says isn't a regular payment: don't suggest it again. */
+export function ignoreRepeat(data: AppData, key: string): AppData {
+  return updateSettings(data, { ignoredRepeats: [...new Set([...(data.settings.ignoredRepeats ?? []), key])] });
+}
+
+/** Weekly set-asides on or off for a payment every few months or yearly, counting from `today`. */
+export function setSmooth(data: AppData, billId: Id, on: boolean, today: ISODate): AppData {
+  return patch(data, 'bills', billId, on ? { smooth: true, smoothSince: today } : { smooth: false });
 }

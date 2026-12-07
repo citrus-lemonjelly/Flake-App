@@ -8,7 +8,7 @@ import type { BillPayment, SetAside } from '../model/types';
 import { resetData, updateSettings } from './actions';
 
 function withRecords() {
-  const data = updateSettings(sampleData(), { palette: 'forest' });
+  const data = updateSettings(sampleData(), { palette: 'rose' });
   const mortgage = data.debts.find((d) => d.kind === 'mortgage')!;
   const bill = data.bills[0]!;
   data.billPayments = [
@@ -31,7 +31,7 @@ describe('reset data', () => {
     // A bill's paid record goes with the bills; the mortgage's stays with the debts.
     expect(live(out.billPayments).map((p) => p.itemKind)).toEqual(['debt']);
     expect(live(out.setAsides)).toHaveLength(1);
-    expect(out.settings.palette).toBe('forest');
+    expect(out.settings.palette).toBe('rose');
     // Tombstoned, not dropped, so synced devices hear about it.
     expect(out.incomes.every((r) => r.deletedAt)).toBe(true);
   });
@@ -47,7 +47,7 @@ describe('reset data', () => {
 
   it('resets settings and household only when asked', () => {
     const { data } = withRecords();
-    expect(resetData(data, ['settings']).settings.palette).not.toBe('forest');
+    expect(resetData(data, ['settings']).settings.palette).not.toBe('rose');
     expect(resetData(data, ['settings']).household.people).toEqual([]);
     expect(resetData(data, ['pay']).household.people).toEqual(data.household.people);
   });

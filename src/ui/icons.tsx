@@ -7,6 +7,7 @@ const paths = {
     </>
   ),
   plus: <path d="M12 5v14M5 12h14" />,
+  repeat: <path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4" />,
   debts: <path d="M4 19V9M10 19V5M16 19v-7M22 19H2" />,
   goals: (
     <>
