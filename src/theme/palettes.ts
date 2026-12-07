@@ -16,7 +16,7 @@ export interface Palette {
 export const PALETTES: Palette[] = [
   { id: 'ocean', name: 'Ocean', light: '#2563eb', dark: '#3b82f6', gradient: ['#1d4ed8', '#2563eb', '#0891b2'] },
   { id: 'ember', name: 'Ember', light: '#ea580c', dark: '#e8641c', gradient: ['#c2410c', '#ea580c', '#d97706'] },
-  { id: 'forest', name: 'Forest', light: '#059669', dark: '#14a374', gradient: ['#065f46', '#047857', '#4d7c0f'] },
+  { id: 'forest', name: 'Teal', light: '#0f766e', dark: '#2bb3a3', gradient: ['#115e59', '#0f766e', '#0e7490'] },
   { id: 'rose', name: 'Rose', light: '#e11d48', dark: '#f43f5e', gradient: ['#be123c', '#e11d48', '#ea580c'] },
   { id: 'graphite', name: 'Graphite', light: '#475569', dark: '#8090a6', gradient: ['#0f172a', '#334155', '#475569'] },
   { id: 'violet', name: 'Original', light: '#6d4aff', dark: '#8b74ff', gradient: ['#6d4aff', '#b04bff', '#ff6a88'] },

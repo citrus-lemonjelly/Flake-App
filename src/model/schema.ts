@@ -59,6 +59,7 @@ export const appDataSchema = z.object({
     showDebtOnHome: z.boolean().default(true),
     billTiming: z.enum(['payday', 'due-date']).default('due-date'),
     guide: z.object({ started: z.boolean().optional(), dismissed: z.boolean().optional(), confirmed: z.array(z.string()).optional() }).optional(),
+    ignoredRepeats: z.array(z.string()).optional(),
     updatedAt: z.string().optional(),
   }),
   incomes: z.array(
@@ -99,6 +100,20 @@ export const appDataSchema = z.object({
       savePerPaycheck: z.boolean().optional(),
       ...autoTick,
       keepUsualOver: cents.optional(),
+      kind: z.enum(['bill', 'subscription', 'other']).optional(),
+      repeat: z
+        .discriminatedUnion('kind', [
+          z.object({ kind: z.literal('weekly'), weekday: z.number().int().min(0).max(6) }),
+          z.object({ kind: z.literal('biweekly'), anchorDate: date }),
+          z.object({ kind: z.literal('semimonthly'), days: z.tuple([dueDay, dueDay]) }),
+        ])
+        .optional(),
+      startsOn: date.optional(),
+      endsOn: date.optional(),
+      estimate: z.enum(['usual', 'avg3', 'lastYear']).optional(),
+      planHigh: z.boolean().optional(),
+      smooth: z.boolean().optional(),
+      smoothSince: date.optional(),
     }),
   ),
   categories: z.array(
@@ -163,6 +178,8 @@ export const appDataSchema = z.object({
   ),
   checkIns: z.array(z.object({ ...base, date, balance: cents, note: z.string() })),
   milestones: z.array(z.object({ ...base, name: z.string(), rule: milestoneRule, achievedOn: date.optional() })),
+  // Added in the 0.30 make-over; older data starts with none.
+  weekCloses: z.array(z.object({ ...base, weekStart: date, spare: cents, spending: cents.nullable(), start: z.boolean().optional(), note: z.string() })).default([]),
 });
 
 /** Parse unknown JSON into AppData, migrating older versions first. */

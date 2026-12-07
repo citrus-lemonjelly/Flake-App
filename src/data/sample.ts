@@ -4,9 +4,50 @@
  */
 import { emptyData, entity } from '../model/factory';
 import { toCents as $ } from '../engine/money';
-import type { AppData, Bill, Category, Debt, Fund, IncomeSource, Milestone, Spending } from '../model/types';
+import { billsDue } from '../engine/bills';
+import { addDays, weekday } from '../engine/dates';
+import type { AppData, Bill, BillPayment, Category, Debt, Fund, IncomeSource, ISODate, Milestone, Spending, WeekClose } from '../model/types';
 
-export function sampleData(): AppData {
+/**
+ * The demo household. With `today`, payments due more than a week before it
+ * are ticked off as paid, so the demo looks like a household that's been using
+ * Flake (last week's are left, to show what an unticked one looks like).
+ */
+export function sampleData(today?: ISODate): AppData {
+  const demo = demoHousehold();
+  if (!today) return demo;
+  // Payments before this week are ticked off (all but one, to show a missed tick),
+  // the power bill came to a different amount each month, and three weeks were closed.
+  const weekStart = addDays(today, -weekday(today));
+  const power = [9_800, 11_200, 13_100, 12_000, 10_400, 12_600];
+  const bills = [
+    ...demo.bills.map((b) =>
+      b.name === 'Electric' ? { ...b, estimate: 'avg3' as const } : b.name === 'Car registration' ? { ...b, smooth: true, smoothSince: addDays(weekStart, -56) } : b,
+    ),
+    entity<Bill>({ name: 'Hulu', kind: 'subscription', amount: $(17.99), dueDay: 9, funding: 'due-date', owner: 'joint', autopay: false, startsOn: '2026-01-01', endsOn: addDays(today, -80) }),
+  ];
+  const withBills = { ...demo, bills };
+  const ticked = billsDue(withBills, '2026-06-01', addDays(weekStart, 31))
+    .filter((o) => o.payDate < weekStart && !(o.item.name === 'Cloud storage' && o.dueDate >= addDays(weekStart, -7)))
+    .map((o, i) =>
+      entity<BillPayment>({
+        itemKind: o.item.itemKind,
+        itemId: o.item.itemId,
+        dueDate: o.dueDate,
+        paidOn: o.payDate,
+        amount: o.item.name === 'Electric' ? power[i % power.length]! : null,
+        paid: true,
+      }),
+    );
+  const budget = demo.categories.reduce((t, c) => t + (c.cadence === 'weekly' ? c.amount : 0), 0);
+  const closes = [3, 2, 1].map((n, i) =>
+    entity<WeekClose>({ weekStart: addDays(weekStart, -7 * n), spare: [61_000, 54_500, 48_200][i]!, spending: budget + [3_800, 5_200, 4_100][i]!, note: '' }),
+  );
+  const lessons = [26, 19, 12, 5].map((n) => entity<Spending>({ date: addDays(weekStart, -n), amount: $(35), categoryId: null, note: 'Piano lesson', by: 'Sam' }));
+  return { ...withBills, billPayments: [...demo.billPayments, ...ticked], weekCloses: closes, spending: [...demo.spending, ...lessons] };
+}
+
+function demoHousehold(): AppData {
   const data = emptyData();
   const asOf = '2026-10-01';
 
@@ -116,7 +157,13 @@ export function sampleData(): AppData {
       bill('Phones', 95, 14),
       bill('Insurance', 160, 25),
       // Due once a year, saved for a little from every paycheck.
-      { ...bill('Car registration', 240, 15), every: 12, anchor: '2027-04-15', savePerPaycheck: true },
+      { ...bill('Car registration', 240, 15), every: 12, anchor: '2027-04-15' },
+      { ...bill('Netflix', 15.49, 11), kind: 'subscription' },
+      { ...bill('Spotify', 11.99, 19), kind: 'subscription' },
+      { ...bill('Cloud storage', 2.99, 2), kind: 'subscription' },
+      { ...bill('Gym', 12, 1), kind: 'subscription', repeat: { kind: 'biweekly', anchorDate: '2026-11-27' } },
+      { ...bill('Streaming bundle', 99, 20), kind: 'subscription', every: 12, anchor: '2026-12-20' },
+      { ...bill('Daycare', 210, 1), kind: 'other', repeat: { kind: 'weekly', weekday: 1 } },
     ],
     categories: cats,
     spending,

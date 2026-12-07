@@ -8,6 +8,7 @@ import { defaultStorage } from './store/storage';
 import { Store } from './store/store';
 import { SyncManager } from './sync/SyncManager';
 import './styles.css';
+import './makeover.css';
 
 const store = await Store.open(defaultStorage(), emptyData);
 const sync = new SyncManager(store);

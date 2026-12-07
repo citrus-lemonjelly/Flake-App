@@ -1,15 +1,19 @@
 import { useState } from 'react';
-import { billsDue, usualChanges } from '../engine';
+import { billsDue, usualChanges, weekRanges } from '../engine';
 import type { Cents } from '../model/types';
-import { setBillAmount } from '../store/actions';
+import { movePayment, setBillAmount } from '../store/actions';
 import { useData, useDerived, useStore, useUpdate } from '../state/store';
 import { useAdoptUsual } from '../ui/UsualNotice';
 import { useUI } from '../state/ui';
 import { MoneyField, Sheet } from '../ui/components';
-import { money, monthYear, weekdayDate } from '../ui/format';
+import { money, monthYear, shortDate, weekdayDate } from '../ui/format';
 import { useBillActions } from '../ui/billActions';
+import { AmountSheet } from './AmountSheet';
 
-/** One month of one bill: what it is this month (for bills that change), paid or not, and a way to edit the bill. */
+/**
+ * One payment of a regular payment: what it comes to this time (for ones that
+ * change), paid or not, moving it to next week, and a way to edit it.
+ */
 export function BillMonthSheet({ itemKind, itemId, dueDate }: { itemKind: 'bill' | 'debt'; itemId: string; dueDate: string }) {
   const data = useData();
   const update = useUpdate();
@@ -22,13 +26,14 @@ export function BillMonthSheet({ itemKind, itemId, dueDate }: { itemKind: 'bill'
   const [amount, setAmount] = useState<Cents | null>(o?.amount ?? null);
   if (!o) return null;
   const usual = o.item.amount;
+  const nextWeek = weekRanges(data, o.payDate, 2)[1]!.start;
   const save = () => {
     const next = amount === null || amount === usual ? null : amount;
     if (next !== (o.changed ? o.amount : null)) update((d) => setBillAmount(d, { itemKind, itemId, dueDate, planned: o.planned }, next));
   };
   return (
     <Sheet
-      title={`${o.item.name} · ${monthYear(dueDate)}`}
+      title={`${o.item.name} · ${o.item.repeat ? shortDate(dueDate) : monthYear(dueDate)}`}
       onClose={ui.close}
       footer={
         <>
@@ -39,7 +44,7 @@ export function BillMonthSheet({ itemKind, itemId, dueDate }: { itemKind: 'bill'
               act.edit(o.item);
             }}
           >
-            Edit bill
+            Edit
           </button>
           <button
             className="btn primary"
@@ -48,7 +53,7 @@ export function BillMonthSheet({ itemKind, itemId, dueDate }: { itemKind: 'bill'
               save();
               const c = usualChanges(store.get(), today).find((u) => u.item.itemKind === itemKind && u.item.itemId === itemId);
               if (c) ui.toast(`${o.item.name} has been ${money(c.amount)} ${c.count} times in a row`, { label: `Make it the usual`, onClick: () => adopt(c) });
-              else ui.toast(amount !== usual ? `${o.item.name} is ${money(amount!)} this month` : 'Saved');
+              else ui.toast(amount !== usual ? `${o.item.name} is ${money(amount!)} this time` : 'Saved');
               ui.close();
             }}
           >
@@ -71,15 +76,15 @@ export function BillMonthSheet({ itemKind, itemId, dueDate }: { itemKind: 'bill'
         </div>
       </div>
       {o.item.saves ? (
-        <p className="muted" style={{ fontSize: 13 }}>This bill is saved for in parts, so its amount is set on the bill. Use Edit bill to change it.</p>
+        <p className="muted" style={{ fontSize: 13 }}>This one is saved for in parts, so its amount is set on the payment. Use Edit to change it.</p>
       ) : (
         <MoneyField
-          label="This month's amount"
+          label="This time's amount"
           value={amount}
           onChange={setAmount}
           hint={
             <>
-              Usually {money(usual)}. Change it for a bill that's different this month, like a high power bill.{' '}
+              {o.estimated ? `A guess from earlier ones; usually ${money(usual)}.` : `Usually ${money(usual)}.`} Change it when it's different this time, like a high power bill.{' '}
               {amount !== usual && (
                 <button className="link" style={{ fontSize: 12 }} onClick={() => setAmount(usual)}>
                   Use {money(usual)}
@@ -88,6 +93,13 @@ export function BillMonthSheet({ itemKind, itemId, dueDate }: { itemKind: 'bill'
             </>
           }
         />
+      )}
+      {itemKind === 'bill' && (
+        <p style={{ margin: '0 0 12px' }}>
+          <button className="link" onClick={() => ui.open(<AmountSheet billId={itemId} />)}>
+            See past amounts and how the next one is guessed
+          </button>
+        </p>
       )}
       <button
         className={`btn block ${o.paid ? 'ghost' : ''}`}
@@ -99,6 +111,20 @@ export function BillMonthSheet({ itemKind, itemId, dueDate }: { itemKind: 'bill'
       >
         {o.paid ? 'Mark not paid' : 'Mark paid'}
       </button>
+      {!o.paid && (
+        <button
+          className="btn block ghost"
+          style={{ marginTop: 8 }}
+          onClick={() => {
+            save();
+            update((d) => movePayment(d, { itemKind, itemId, dueDate }, nextWeek));
+            ui.toast(`${o.item.name} moved to ${weekdayDate(nextWeek)}`);
+            ui.close();
+          }}
+        >
+          Move to next week ({shortDate(nextWeek)})
+        </button>
+      )}
     </Sheet>
   );
 }

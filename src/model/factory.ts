@@ -21,7 +21,7 @@ export const DEFAULT_SETTINGS: Settings = {
   cashBuffer: 0,
   assumedApr: {},
   theme: 'system',
-  palette: 'ocean',
+  palette: 'forest',
   showDebtOnHome: true,
   billTiming: 'due-date',
 };
@@ -45,5 +45,6 @@ export function emptyData(): AppData {
     allocations: [],
     checkIns: [],
     milestones: [],
+    weekCloses: [],
   };
 }

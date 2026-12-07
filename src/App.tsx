@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { sampleData } from './data/sample';
-import { live } from './engine';
+import { live, today as todayISO } from './engine';
 import { setGuide } from './guide';
 import { replaceEverything } from './store/actions';
 import { importJson } from './store/storage';
@@ -11,9 +11,10 @@ import { AutopaySheet } from './sheets/AutopaySheet';
 import { UIProvider, useUI, type Route } from './state/ui';
 import { Icon, type IconName } from './ui/icons';
 import { ThemeQuick } from './ui/ThemeQuick';
-import { Home } from './screens/Home';
-import { Bills } from './screens/Bills';
-import { Spending } from './screens/Spending';
+import { Weeks } from './screens/Weeks';
+import { Outgoing } from './screens/Outgoing';
+import { Subscriptions } from './screens/Subscriptions';
+import { Add } from './screens/Add';
 import { Progress } from './screens/Progress';
 import { Settings } from './screens/Settings';
 import { CelebrateSheet } from './sheets/InfoSheets';
@@ -25,10 +26,11 @@ import { UpdateBanner } from './ui/UpdateBanner';
 import { syncLabel, useSyncStatus } from './state/sync';
 
 const NAV: { route: Route; label: string; desk: string; icon: IconName }[] = [
-  { route: 'home', label: 'Home', desk: 'Home', icon: 'home' },
-  { route: 'bills', label: 'Bills', desk: 'Bills', icon: 'receipt' },
-  { route: 'spending', label: 'Spending', desk: 'Spending', icon: 'money' },
-  { route: 'debt', label: 'Debt', desk: 'Debt & goals', icon: 'debts' },
+  { route: 'home', label: 'Weeks', desk: 'Week by week', icon: 'plan' },
+  { route: 'outgoing', label: 'Outgoing', desk: 'Outgoing', icon: 'receipt' },
+  { route: 'subs', label: 'Subs', desk: 'Subscriptions', icon: 'repeat' },
+  { route: 'add', label: 'Add', desk: 'Add', icon: 'plus' },
+  { route: 'debt', label: 'Debt', desk: 'Debt payoff', icon: 'debts' },
   { route: 'settings', label: 'Settings', desk: 'Settings', icon: 'settings' },
 ];
 
@@ -102,7 +104,7 @@ function Shell() {
   const syncStatus = useSyncStatus();
   usePayoffCelebration();
   useAutopay();
-  const screen = { home: <Home />, bills: <Bills />, spending: <Spending />, debt: <Progress />, settings: <Settings /> }[ui.route];
+  const screen = { home: <Weeks />, outgoing: <Outgoing />, subs: <Subscriptions />, add: <Add key={ui.params.addKind ?? 'spend'} />, debt: <Progress />, settings: <Settings /> }[ui.route];
   return (
     <div className="shell">
       <aside className="side" aria-label="Main">
@@ -130,18 +132,18 @@ function Shell() {
   );
 }
 
-/** The phone's bottom bar: the four pages, then Profile (which holds Settings). */
+/** The phone's bottom bar: the four main pages, then Profile (which holds Debt payoff and Settings). */
 function PhoneBar() {
   const ui = useUI();
   return (
     <nav className="tabbar" aria-label="Main">
-      {NAV.filter((n) => n.route !== 'settings').map((n) => (
+      {NAV.filter((n) => n.route !== 'settings' && n.route !== 'debt').map((n) => (
         <button key={n.route} aria-current={ui.route === n.route ? 'page' : undefined} onClick={() => ui.go(n.route)}>
           <Icon name={n.icon} />
           {n.label}
         </button>
       ))}
-      <button aria-current={ui.route === 'settings' ? 'page' : undefined} onClick={() => ui.open(<ProfileSheet />)}>
+      <button aria-current={ui.route === 'settings' || ui.route === 'debt' ? 'page' : undefined} onClick={() => ui.open(<ProfileSheet />)}>
         <Icon name="profile" />
         Profile
       </button>
@@ -175,7 +177,7 @@ function Welcome() {
     <div className="welcome">
       <div className="logo" />
       <h1>Flake</h1>
-      <p>Plan every paycheck, chip away at debt, and see the day it's gone.</p>
+      <p>Every bill, subscription and paycheck, and what each week looks like. No bank logins.</p>
       <div className="stack">
         {syncStatus.status !== 'off' && (
           <button className="btn block" onClick={() => ui.open(<SyncSheet />)}>
@@ -185,14 +187,14 @@ function Welcome() {
         <button className={`btn block ${syncStatus.status !== 'off' ? 'ghost' : ''}`} onClick={() => file.current?.click()}>
           Import a backup
         </button>
-        <button className="btn ghost block" onClick={() => store.update((d) => replaceEverything(d, sampleData()))}>
+        <button className="btn ghost block" onClick={() => store.update((d) => replaceEverything(d, sampleData(todayISO())))}>
           Explore with demo data
         </button>
         <button
           className="btn ghost block"
           onClick={() => {
-            // Opens the app with the setup guide on Home walking through each step.
-            store.update((d) => setGuide(d, { started: true, dismissed: false }));
+            // Opens Weeks, which asks for a paycheck and the first payments.
+            store.update((d) => setGuide(d, { started: true, dismissed: true }));
             ui.go('home');
           }}
         >

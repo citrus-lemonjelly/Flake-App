@@ -1,10 +1,12 @@
 import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
 
-export type Route = 'home' | 'bills' | 'spending' | 'debt' | 'settings';
+export type Route = 'home' | 'outgoing' | 'subs' | 'add' | 'debt' | 'settings';
 
 /** Optional state handed to a screen when navigating, e.g. a budget to show on Spending. */
 export interface RouteParams {
   categoryId?: string;
+  /** Add: what to add (a bill, a subscription…). */
+  addKind?: 'spend' | 'bill' | 'subscription' | 'debt' | 'other' | 'in';
 }
 
 interface UI {
@@ -32,11 +34,11 @@ export function useUI(): UI {
 }
 
 /** Pages that were renamed or folded together; old links still land on the right page. */
-const OLD_ROUTES: Record<string, Route> = { plan: 'home', money: 'home', progress: 'debt', debts: 'debt', goals: 'debt', tracker: 'debt' };
+const OLD_ROUTES: Record<string, Route> = { plan: 'home', money: 'home', bills: 'outgoing', spending: 'add', progress: 'debt', debts: 'debt', goals: 'debt', tracker: 'debt' };
 
 function initialRoute(): Route {
   const h = location.hash.slice(1);
-  return (['home', 'bills', 'spending', 'debt', 'settings'] as const).find((r) => r === h) ?? OLD_ROUTES[h] ?? 'home';
+  return (['home', 'outgoing', 'subs', 'add', 'debt', 'settings'] as const).find((r) => r === h) ?? OLD_ROUTES[h] ?? 'home';
 }
 
 export function UIProvider({ children }: { children: ReactNode }) {

@@ -116,8 +116,22 @@ export interface SavePart {
   amount: Cents;
 }
 
+/** What kind of regular payment a bill is. Debt payments live on debts. */
+export type BillKind = 'bill' | 'subscription' | 'other';
+
+/** Schedules a bill can repeat on besides monthly (or every few months): weekly, every other week, twice a month. */
+export type BillRepeat = Extract<PaySchedule, { kind: 'weekly' | 'biweekly' | 'semimonthly' }>;
+
 export interface Bill extends Entity {
   name: string;
+  /** Bill, subscription, or another regular payment (daycare, savings transfer). Missing means 'bill'. */
+  kind?: BillKind;
+  /** Repeats weekly, every other week or twice a month instead of on dueDay each month. */
+  repeat?: BillRepeat;
+  /** Nothing is due before this date (when it was added part-way through a month). */
+  startsOn?: ISODate;
+  /** Nothing is due after this date (a cancelled subscription). */
+  endsOn?: ISODate;
   amount: Cents; // per month
   dueDay: number; // 1–31, clamps to month end
   funding: Funding;
@@ -141,7 +155,17 @@ export interface Bill extends Entity {
   autoTickSince?: ISODate;
   /** The household kept the usual amount over this new one; Flake doesn't suggest it again. */
   keepUsualOver?: Cents;
+  /** How amounts not set yet are guessed: the usual amount, the last three, or the same month last year. */
+  estimate?: Estimate;
+  /** Tight-week warnings count it at the most it's come to lately. */
+  planHigh?: boolean;
+  /** For payments every few months or yearly: put an even share aside each week, then pay it from that. */
+  smooth?: boolean;
+  /** When weekly set-asides started (the first cycle counts from here). */
+  smoothSince?: ISODate;
 }
+
+export type Estimate = 'usual' | 'avg3' | 'lastYear';
 
 export type CategoryCadence = 'weekly' | 'per-period' | 'monthly';
 
@@ -286,6 +310,21 @@ export interface Allocation extends Entity {
   note: string;
 }
 
+/**
+ * A week that's been closed: what was really spent and what was left over.
+ * The next week starts from `spare`. A `start` record is where a household
+ * began: what was left from the last paycheck when they started using Flake.
+ * No bank balances: spare is worked out from pay, bills paid and spending.
+ */
+export interface WeekClose extends Entity {
+  weekStart: ISODate;
+  spare: Cents;
+  /** Spending counted for the week (null for a start record). */
+  spending: Cents | null;
+  start?: boolean;
+  note: string;
+}
+
 export interface BalanceCheckIn extends Entity {
   date: ISODate;
   balance: Cents;
@@ -342,6 +381,8 @@ export interface Settings {
   billTiming: PaidOn;
   /** The setup guide: started from the welcome screen, hidden, and steps confirmed by hand. */
   guide?: GuideState;
+  /** Repeat purchases the household said aren't regular payments (payee keys). */
+  ignoredRepeats?: string[];
   /** Last edit, for sync (settings sync as one record). */
   updatedAt?: string;
 }
@@ -377,6 +418,7 @@ export interface AppData {
   allocations: Allocation[];
   checkIns: BalanceCheckIn[];
   milestones: Milestone[];
+  weekCloses: WeekClose[];
 }
 
 /** Collections of AppData that hold Entity records. */
